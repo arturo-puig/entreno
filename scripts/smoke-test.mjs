@@ -707,7 +707,16 @@ try {
     await lastBot().getByRole('button', { name: 'No útil' }).click();
 
     await ask('me duele la rodilla en la sentadilla');
-    check('asistente: no diagnostica', await has(page, 'No puedo evaluar dolores'));
+    check(
+      'asistente: no diagnostica y deja cómo seguir',
+      (await has(page, 'No puedo evaluar dolores')) && (await lastBot().getByRole('button', { name: 'Elegir otra rutina para hoy' }).count()) === 1,
+    );
+    // Negación: nunca propone lo que pediste no hacer (antes proponía anotar la caminata).
+    await ask('no anotes la caminata');
+    check(
+      'asistente: un pedido negado no se ejecuta',
+      (await has(page, 'Entendí que no querés que anote una actividad: no hago nada.')) && (await lastBot().getByRole('button', { name: 'Sí, anotar' }).count()) === 0,
+    );
     await ask('asdf qwerty');
     check('asistente: dice cuando no entiende', await has(page, 'No te entendí'));
     check('asistente: sin scroll horizontal', await noHorizontalScroll(page));
@@ -721,7 +730,19 @@ try {
     check('hoy: la versión corta quedó activa', await page.getByRole('switch').isChecked());
     check('hoy: el pádel quedó registrado', await has(page, 'Hoy registraste', 'Pádel'));
     await page.getByRole('link', { name: 'Ajustes' }).click();
-    check('ajustes: registro del asistente para revisar', await has(page, 'no entendidos', '1 marcados como no útiles'));
+    check('ajustes: registro del asistente para revisar', await has(page, 'no entendidos', '1 marcados como no útiles', 'escritos y'));
+    // Exportar solo los pedidos (sin entrenamientos ni peso), con el canal de cada uno.
+    const [pedidos] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Exportar pedidos para medir el asistente' }).click()]);
+    const exported = JSON.parse(readFileSync(await pedidos.path(), 'utf8'));
+    check(
+      'ajustes: exporta los pedidos con canal, confianza y negación',
+      exported.kind === 'pedidos-asistente' &&
+        !('tables' in exported) &&
+        exported.items.some((x) => x.text === 'tengo 20 minutos' && x.channel === 'escrito' && x.score > 0) &&
+        exported.items.some((x) => x.channel === 'boton') &&
+        exported.items.some((x) => x.text === 'no anotes la caminata' && x.negated === true),
+      pedidos.suggestedFilename(),
+    );
 
     check('etapa 7: sin errores en consola', errors.length === 0, errors.join(' | '));
     await context.close();

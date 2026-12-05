@@ -153,3 +153,37 @@ export function classify(norm: string): Classification {
   const close = second && top.score - second.score < 0.5 && top.score < 4;
   return { intent: top.id, score: top.score, runnerUp: close ? second.id : undefined };
 }
+
+// ——— Pedidos negados ———
+// «no anotes la caminata», «hoy no quiero hacer la A», «ayer no caminé»: la acción NUNCA se propone.
+// Solo para lo que cambia datos o arranca algo. Cuidado con los modismos que afirman: «no me da el tiempo»
+// y «no tengo tiempo» piden la versión corta, no la niegan.
+const NEGATIONS: Partial<Record<IntentId, RegExp[]>> = {
+  'registrar-actividad': [
+    /\bno (me |lo |la |le |te )?(anot|registr|agreg|guard|sum|pong|pon)\w*/,
+    /\b(no|nunca) (jugue|camine|corri|trote|pedalee|fui|sali|hice|anduve)\b/,
+  ],
+  'registrar-peso': [/\bno (me |lo |la |le |te )?(anot|registr|agreg|guard|pong|pon)\w*/],
+  'cambiar-rutina': [
+    /\bno (quiero|voy a|vamos a|pienso|tengo ganas de|prefiero) (hacer|cambiar)\b/,
+    /\bno (me |lo |la )?cambi\w*/,
+  ],
+  empezar: [/\bno (empie|empez|arranq|arranc|comien|comenz|inici)\w*/],
+  'poco-tiempo': [
+    /\bno (tengo|es|ando con|estoy con) poco tiempo\b/,
+    /\bno (estoy|ando) apurad/,
+    /\bno (quiero|uses|pongas|hagas) (la )?(version )?corta\b/,
+    /\btengo (mucho|bastante|todo el) tiempo\b/,
+  ],
+};
+
+/**
+ * La acción que el pedido niega, si la hay: primero la intención elegida; si no entendió, cualquiera
+ * cuya negación aparezca (p. ej. «no cambies la rutina»).
+ */
+export function negatedIntent(norm: string, intent: IntentId): IntentId | undefined {
+  const hits = (id: IntentId) => (NEGATIONS[id] ?? []).some((re) => re.test(norm));
+  if (hits(intent)) return intent;
+  if (intent !== 'no-entendi') return undefined;
+  return (Object.keys(NEGATIONS) as IntentId[]).find(hits);
+}

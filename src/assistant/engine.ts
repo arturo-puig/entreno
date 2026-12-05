@@ -10,7 +10,7 @@ import { readinessAdvice } from '../domain/readiness';
 import { effectiveRoutineId, planFor } from '../domain/schedule';
 import { previousRecord } from '../domain/session';
 import { compliance, isActivity, labelOf, metricFor, weekStats } from '../domain/stats';
-import { classify, INTENT_LABEL, type IntentId } from './intents';
+import { classify, INTENT_LABEL, negatedIntent, type IntentId } from './intents';
 import { matchActivity, matchExercises, matchReadiness, matchRoutine } from './match';
 import { dateMention, normalize, numbers, STOPWORDS, tokens } from './text';
 
@@ -49,6 +49,8 @@ export interface Choice {
 export interface Reply {
   intent: IntentId;
   decidedBy: 'reglas';
+  /** Puntos de las reglas para la intención elegida (cuánto confiaba el asistente). */
+  score?: number;
   entities: Record<string, unknown>;
   /** Primero la respuesta; después el detalle. */
   text: string;
@@ -78,7 +80,17 @@ const fmtDate = (iso: string) => {
 };
 const num = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 1 });
 
-export function respond(
+/**
+ * Respuesta del asistente. Nunca queda sin salida: si una respuesta no trae botones, sugerencias ni
+ * confirmación, se le suman sugerencias para seguir (condición de «funcionar bien», como en Controlito).
+ */
+export function respond(text: string, ctx: AssistantContext, forced?: { intent: IntentId; exerciseId?: string; teach?: string }): Reply {
+  const reply = interpret(text, ctx, forced);
+  if (reply.chips?.length || reply.buttons?.length || reply.confirm) return reply;
+  return { ...reply, chips: [say('¿Qué toca hoy?'), say('¿Qué podés hacer?')] };
+}
+
+function interpret(
   text: string,
   ctx: AssistantContext,
   forced?: { intent: IntentId; exerciseId?: string; teach?: string },
@@ -119,7 +131,11 @@ export function respond(
     readiness,
     routine: routine?.id,
   };
-  const base = { intent, decidedBy: 'reglas' as const, entities };
+  const base = { intent, decidedBy: 'reglas' as const, entities, score: cls.score };
+
+  // Pedido negado («no anotes…», «hoy no quiero hacer la A»): nunca se propone la acción.
+  const negated = forced ? undefined : negatedIntent(norm, intent);
+  if (negated) return negatedReply(negated, { ...base, intent: negated, entities: { ...entities, negated: true } }, ctx, todayRoutine, plan);
 
   // Empate entre dos intenciones: preguntar en vez de adivinar.
   if (!forced && 'runnerUp' in cls && cls.runnerUp) {
@@ -302,7 +318,12 @@ export function respond(
         return { ...base, text: `Con ${minutes} min te alcanza para ${todayRoutine.name} completa (≈ ${full} min).`, buttons: [{ label: 'Empezar', action: { type: 'start-session', routineId: todayRoutine.id, mode: 'completa' } }] };
       }
       if (!hasShortVersion(todayRoutine)) {
-        return { ...base, text: `${todayRoutine.name} no tiene versión corta.`, lines: ['Podés hacer los primeros ejercicios y marcar la sesión como incompleta: igual suma.'] };
+        return {
+          ...base,
+          text: `${todayRoutine.name} no tiene versión corta.`,
+          lines: ['Podés hacer los primeros ejercicios y marcar la sesión como incompleta: igual suma.'],
+          chips: [go('Ver rutina', `/rutinas/${todayRoutine.id}`), say('Hoy quiero hacer otra rutina', 'Quiero hacer otra rutina')],
+        };
       }
       const short = estimateRoutineMinutes(todayRoutine, 'corta', personalPace(ctx.sessions)?.factor);
       if (minutes !== undefined && minutes < 15) {
@@ -409,7 +430,12 @@ export function respond(
       const value = nums.find((n) => n.unit === (isWaist ? 'cm' : 'kg') || n.unit === undefined)?.value;
       if (value === undefined) return { ...base, text: isWaist ? '¿Cuánto mide tu cintura? Por ejemplo: «cintura 94».' : '¿Cuánto pesás? Por ejemplo: «peso 82,5».' };
       const ok = isWaist ? value >= 40 && value <= 250 : value >= 30 && value <= 300;
-      if (!ok) return { ...base, text: `${num(value)} parece un error. Probá de nuevo, por ejemplo: «${isWaist ? 'cintura 94' : 'peso 82,5'}».` };
+      if (!ok)
+        return {
+          ...base,
+          text: `${num(value)} parece un error. Probá de nuevo, por ejemplo: «${isWaist ? 'cintura 94' : 'peso 82,5'}».`,
+          chips: [go('Anotarlo en Progreso', '/progreso')],
+        };
       const when = date?.date ?? today;
       const params = { date: toISODate(when), ...(isWaist ? { waistCm: value } : { weightKg: value }) };
       const label = isWaist ? `cintura ${num(value)} cm` : `peso ${num(value)} kg`;
@@ -474,7 +500,11 @@ export function respond(
           'Si algo duele, pará ese ejercicio. Si el dolor sigue o es fuerte, consultá a un profesional (médico o kinesiólogo).',
           ...(e?.substitutions?.length ? ['Si querés, hoy podés sustituirlo desde la sesión (botón «Sustituir»).'] : []),
         ],
-        chips: e ? [go(`Ver ${e.name} y sus sustituciones`, `/ejercicios/${e.id}`)] : undefined,
+        // Siempre una salida: el ejercicio (o los posibles) y otra rutina para hoy.
+        chips: [
+          ...(e ? [e] : exMatches.slice(0, 3).map((m) => m.exercise)).map((x) => go(`Ver ${x.name} y sus sustituciones`, `/ejercicios/${x.id}`)),
+          say('Elegir otra rutina para hoy', 'Hoy quiero hacer otra rutina'),
+        ],
       };
     }
 
@@ -494,7 +524,7 @@ export function respond(
         ...base,
         intent: 'no-entendi',
         text: 'No te entendí. Probá con algo así:',
-        chips: [say('¿Qué toca hoy?'), say('Tengo poco tiempo'), say('¿Cómo se hace el dead bug?'), say('Anotá pádel 90 minutos'), say('¿Qué podés hacer?')],
+        chips: [say('¿Qué toca hoy?'), say('Tengo poco tiempo'), say('¿Cómo se hace la rueda abdominal?'), say('Anotá pádel 90 minutos'), say('¿Qué podés hacer?')],
       };
   }
 }
@@ -509,4 +539,40 @@ function leftover(norm: string): string | undefined {
 /** Texto plano de la respuesta (para el registro). */
 export function replySummary(r: Reply): string {
   return [r.text, ...(r.lines ?? [])].join(' ');
+}
+
+/** Qué entendió que NO querés, para repetírtelo. */
+const NEGATED_WHAT: Partial<Record<IntentId, string>> = {
+  'registrar-actividad': 'que anote una actividad',
+  'registrar-peso': 'que anote tu peso',
+  'cambiar-rutina': 'cambiar la rutina de hoy',
+  empezar: 'empezar todavía',
+  'poco-tiempo': 'la versión corta',
+};
+
+/** Respuesta a un pedido negado: dice qué entendió, no hace nada y deja cómo seguir. */
+function negatedReply(intent: IntentId, base: Omit<Reply, 'text'>, ctx: AssistantContext, todayRoutine: Routine | undefined, plan: DayPlan): Reply {
+  const text = `Entendí que no querés ${NEGATED_WHAT[intent] ?? 'eso'}: no hago nada.`;
+  switch (intent) {
+    case 'registrar-actividad':
+    case 'registrar-peso':
+      return { ...base, text, lines: ['Si ya quedó anotado algo que no corresponde, lo borrás desde Progreso.'], chips: [go('Ver Progreso', '/progreso'), say('¿Qué toca hoy?')] };
+    case 'cambiar-rutina':
+      return { ...base, text, chips: [say('¿Qué toca hoy?'), say('Hoy quiero hacer otra rutina', 'Quiero hacer otra rutina')] };
+    case 'poco-tiempo': {
+      // Si hoy la app había puesto la corta por tu tiempo, ofrece pasar a la completa (con Sí / No).
+      const choice = todayRoutine ? modeForDay({ routine: todayRoutine, plan, day: ctx.day, factor: personalPace(ctx.sessions)?.factor }) : undefined;
+      if (todayRoutine && choice?.mode === 'corta') {
+        return {
+          ...base,
+          text: `Hoy ${todayRoutine.name} estaba en versión corta. ¿La paso a la completa?`,
+          lines: choice.budget !== undefined ? [`La completa lleva ≈ ${Math.round(choice.fullNeeded / 5) * 5} min con la entrada en calor y hoy tenés ${choice.budget}.`] : undefined,
+          confirm: { yes: 'Sí, la completa', no: 'No', action: { type: 'set-day', patch: { short: false }, done: `Listo: hoy va ${todayRoutine.name} completa.` } },
+        };
+      }
+      return { ...base, text, lines: todayRoutine ? [`Hoy va ${todayRoutine.name} completa.`] : undefined, chips: [say('¿Qué toca hoy?')] };
+    }
+    default:
+      return { ...base, text, chips: [say('¿Qué toca hoy?')] };
+  }
 }

@@ -79,3 +79,34 @@ describe('copias viejas', () => {
     target.close();
   });
 });
+
+describe('registro del asistente en la copia', () => {
+  const entry = (id: string, text: string) => ({ id, at: '2026-11-03T08:00:00.000Z', text, intent: 'que-toca', decidedBy: 'reglas' as const, channel: 'escrito' as const });
+
+  it('la copia trae el registro y al restaurar lo reemplaza', async () => {
+    const source = new EntrenoDB(`log-${Math.random()}`);
+    await ensureSeed(source);
+    await source.assistantLog.add(entry('a1', '¿qué toca hoy?'));
+    const backup = await exportOf(source);
+    const target = new EntrenoDB(`log-dst-${Math.random()}`);
+    await ensureSeed(target);
+    await target.assistantLog.add(entry('z9', 'otro pedido'));
+    await replaceAllData({ ...backup, tables: { ...backup.tables, assistantLog: await source.assistantLog.toArray() } } as never, target);
+    expect((await target.assistantLog.toArray()).map((x) => x.text)).toEqual(['¿qué toca hoy?']);
+    source.close();
+    target.close();
+  });
+
+  it('una copia vieja (sin registro) no borra los pedidos de este celular', async () => {
+    const source = new EntrenoDB(`log-old-${Math.random()}`);
+    await ensureSeed(source);
+    const backup = await exportOf(source); // sin assistantLog, como las copias de antes
+    const target = new EntrenoDB(`log-old-dst-${Math.random()}`);
+    await ensureSeed(target);
+    await target.assistantLog.add(entry('z9', 'mi pedido'));
+    await replaceAllData(backup as never, target);
+    expect(await target.assistantLog.count()).toBe(1);
+    source.close();
+    target.close();
+  });
+});

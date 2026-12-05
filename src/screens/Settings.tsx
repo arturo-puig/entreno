@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
-import { canShareFiles, deleteAllData, downloadExport, replaceAllData, shareExport, validateBackup, type BackupCheck } from '../db/backup';
+import { canShareFiles, deleteAllData, downloadAssistantLog, downloadExport, replaceAllData, shareExport, type BackupCheck, validateBackup } from '../db/backup';
 import { DriveBackup } from '../ui/DriveBackup';
 import { DEFAULT_PREFS, setPrefs } from '../db/actions';
 import type { Prefs } from '../db/types';
@@ -169,6 +169,8 @@ export function Settings() {
               <p>
                 {assistantLog.length} pedidos · {assistantLog.filter((q) => q.intent === 'no-entendi').length} no entendidos ·{' '}
                 {assistantLog.filter((q) => q.feedback === 'no-util').length} marcados como no útiles.
+                {assistantLog.some((q) => q.channel) &&
+                  ` ${assistantLog.filter((q) => q.channel === 'escrito').length} escritos y ${assistantLog.filter((q) => q.channel === 'boton' || q.channel === 'sugerencia').length} con botones.`}
               </p>
               {assistantLog.some((q) => q.intent === 'no-entendi' || q.feedback === 'no-util') && (
                 <details className="table-view">
@@ -187,7 +189,15 @@ export function Settings() {
               )}
             </>
           )}
-          <p className="hint">Los pedidos quedan solo en el celular. Sirven para mejorar el asistente con frases reales: revisalos de vez en cuando.</p>
+          {!!assistantLog?.length && (
+            <button className="btn btn-block" onClick={() => run(downloadAssistantLog)} disabled={busy}>
+              <Icon name="download" size={20} /> Exportar pedidos para medir el asistente
+            </button>
+          )}
+          <p className="hint">
+            Los pedidos quedan en el celular y viajan en tu copia de seguridad. El archivo de pedidos tiene solo lo que le pediste al asistente (sin tus
+            entrenamientos ni tu peso): mandámelo para medirlo con tus frases reales.
+          </p>
         </div>
       </section>
 

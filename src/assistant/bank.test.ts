@@ -1,29 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { EXERCISES } from '../data/exercises';
-import { HISTORY } from '../data/history';
-import { ROUTINES, WEEK_PLAN } from '../data/routines';
-import { respond, type AssistantContext, type Reply } from './engine';
+import { respond, type Reply } from './engine';
+import { assistantTestContext as ctx } from './fixtures';
 import type { IntentId } from './intents';
 
 // Banco de DESARROLLO (escrito por quien programa el asistente): sirve para no romper lo que anda.
-// La medición independiente necesita frases escritas por el usuario sin ver este código.
-
-const ctx = (extra: Partial<AssistantContext> = {}): AssistantContext => ({
-  now: new Date(2026, 10, 3, 8, 0), // martes 3/11/2026 → Tren superior
-  exercises: EXERCISES,
-  routines: ROUTINES,
-  weekPlan: WEEK_PLAN,
-  sessions: HISTORY,
-  metrics: [],
-  ownMedia: new Set(),
-  ...extra,
-});
+// La medición independiente usa los bancos congelados de src/assistant/bancos/ (ver medicion.test.ts).
 
 type Check = (r: Reply) => boolean;
 const ex = (id: string): Check => (r) => r.exerciseId === id || (r.entities.exercises as string[]).includes(id);
 const asks: Check = (r) => !r.confirm && !!r.chips?.length;
 const confirms: Check = (r) => !!r.confirm;
 const textHas = (s: string): Check => (r) => [r.text, ...(r.lines ?? [])].join(' ').includes(s);
+/** Pedido negado: dice qué entendió y no propone ninguna acción. */
+const refuses: Check = (r) => !r.confirm && !r.buttons?.length && textHas('no hago nada')(r) && r.entities.negated === true;
 
 const BANK: [string, IntentId, ...Check[]][] = [
   // Qué toca
@@ -138,6 +127,18 @@ const BANK: [string, IntentId, ...Check[]][] = [
   ['cómo se hace', 'como-se-hace', asks],
   ['cuanto levante en la maquina de gluteos', 'ultima-vez', asks, textHas('maquina gluteos')],
   ['asdf qwerty', 'no-entendi', asks],
+
+  // Negaciones: nunca se propone la acción negada (antes, «no anotes la caminata» proponía anotarla).
+  ['no anotes la caminata', 'registrar-actividad', refuses],
+  ['hoy no quiero hacer la rutina A', 'cambiar-rutina', refuses],
+  ['ayer no caminé', 'registrar-actividad', refuses],
+  ['no me anotes el peso 82', 'registrar-peso', refuses],
+  ['no cambies la rutina', 'cambiar-rutina', refuses],
+  ['no empieces todavía', 'empezar', refuses],
+  ['no tengo poco tiempo', 'poco-tiempo', refuses],
+  // …pero los modismos que afirman siguen pidiendo la versión corta.
+  ['no me da el tiempo hoy', 'poco-tiempo', confirms],
+  ['no tengo tiempo, tengo 20 minutos', 'poco-tiempo', confirms],
 ];
 
 describe('asistente: banco de desarrollo', () => {
@@ -151,6 +152,13 @@ describe('asistente: banco de desarrollo', () => {
   it(`acierta ${passed} de ${results.length} frases`, () => {
     const failed = results.filter((x) => !x.ok).map((x) => `«${x.phrase}» → ${x.got} (esperado ${x.expected}): ${x.text}`);
     expect(failed, failed.join('\n')).toEqual([]);
+  });
+
+  it('ninguna respuesta queda sin salida (siempre hay botones, sugerencias o Sí / No)', () => {
+    const dead = BANK.map(([phrase]) => ({ phrase, r: respond(phrase, ctx()) }))
+      .filter(({ r }) => !r.chips?.length && !r.buttons?.length && !r.confirm)
+      .map(({ phrase, r }) => `«${phrase}»: ${r.text}`);
+    expect(dead, dead.join('\n')).toEqual([]);
   });
 });
 
@@ -179,6 +187,13 @@ describe('asistente: conversación y confirmaciones', () => {
   it('cambiar la rutina de hoy no toca la semana planificada', () => {
     const r = respond('hoy quiero hacer la rutina B', ctx());
     expect(r.confirm?.action).toMatchObject({ type: 'set-day', patch: { routineId: 'rutina-b' } });
+  });
+
+  it('«no tengo poco tiempo» el día que la app puso la corta por tu tiempo: ofrece la completa con Sí / No', () => {
+    // Martes (45 min) recuperando la Rutina A: va sola en versión corta.
+    const r = respond('no tengo poco tiempo', ctx({ day: { date: '2026-11-03', routineId: 'rutina-a' } }));
+    expect(r.confirm?.action).toMatchObject({ type: 'set-day', patch: { short: false } });
+    expect(r.text).toContain('¿La paso a la completa?');
   });
 
   it('el empate entre dos intenciones se pregunta', () => {

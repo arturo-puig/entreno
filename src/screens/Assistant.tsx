@@ -63,7 +63,7 @@ export function AssistantScreen({ initial }: { initial?: string }) {
   useEffect(() => {
     if (!data || !initial || sentInitial.current) return;
     sentInitial.current = true;
-    send(initial);
+    send(initial, undefined, undefined, 'sugerencia');
   }, [data, initial]);
 
   if (!data) return <Loading />;
@@ -72,14 +72,28 @@ export function AssistantScreen({ initial }: { initial?: string }) {
     ?.reply.exerciseId;
   const ctx: AssistantContext = { now, ...data, lastExerciseId };
 
-  const send = async (input: string, forced?: { intent: IntentId; exerciseId?: string; teach?: string }, shown?: string) => {
+  const send = async (
+    input: string,
+    forced?: { intent: IntentId; exerciseId?: string; teach?: string },
+    shown?: string,
+    channel: 'escrito' | 'boton' | 'sugerencia' = 'escrito',
+  ) => {
     const clean = input.trim();
     if (!clean) return;
     const reply = respond(clean, ctx, forced);
     const userMsg: Message = { id: nextId(), role: 'user', text: shown ?? clean };
     const assistantId = nextId();
     setMessages((m) => [...m, userMsg, { id: assistantId, role: 'assistant', reply }]);
-    const logId = await logAssistant({ text: shown ? `${clean} → ${shown}` : clean, intent: reply.intent, decidedBy: 'reglas', entities: reply.entities });
+    const logId = await logAssistant({
+      text: shown ? `${clean} → ${shown}` : clean,
+      intent: reply.intent,
+      decidedBy: 'reglas',
+      entities: reply.entities,
+      channel,
+      score: reply.score,
+      negated: reply.entities.negated === true || undefined,
+      asked: (!reply.confirm && reply.text.trim().endsWith('?') && !!reply.chips?.length) || undefined,
+    });
     setMessages((m) => m.map((x) => (x.id === assistantId && x.role === 'assistant' ? { ...x, logId } : x)));
   };
 
@@ -88,9 +102,9 @@ export function AssistantScreen({ initial }: { initial?: string }) {
   const run = async (action: AssistantAction, label: string) => {
     switch (action.type) {
       case 'say':
-        return send(action.text, undefined, action.text === label ? undefined : label);
+        return send(action.text, undefined, action.text === label ? undefined : label, 'boton');
       case 'force':
-        return send(action.text, { intent: action.intent, exerciseId: action.exerciseId, teach: action.teach }, label);
+        return send(action.text, { intent: action.intent, exerciseId: action.exerciseId, teach: action.teach }, label, 'boton');
       case 'navigate':
         return navigate(action.path);
       case 'start-session': {

@@ -3,34 +3,59 @@ import { db } from './db';
 export const EXPORT_FORMAT_VERSION = 1;
 
 export async function buildExport() {
-  const [exercises, routines, sessions, days, meta, bodyMetrics] = await Promise.all([
+  const [exercises, routines, sessions, days, meta, bodyMetrics, assistantLog] = await Promise.all([
     db.exercises.toArray(),
     db.routines.toArray(),
     db.sessions.toArray(),
     db.days.toArray(),
     db.meta.toArray(),
     db.bodyMetrics.toArray(),
+    db.assistantLog.toArray(),
   ]);
   return {
     app: 'entreno',
     formatVersion: EXPORT_FORMAT_VERSION,
     exportedAt: new Date().toISOString(),
-    tables: { exercises, routines, sessions, days, meta, bodyMetrics },
+    // El registro del asistente también viaja: sirve para medirlo con tus frases reales.
+    tables: { exercises, routines, sessions, days, meta, bodyMetrics, assistantLog },
   };
+}
+
+function downloadJson(data: unknown, fileName: string) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/**
+ * Solo los pedidos al asistente (sin rutinas, sesiones ni peso), para medirlo con frases reales:
+ * qué le pediste, qué entendió, si fue con un botón o escrito, cuánto confiaba y tu opinión.
+ */
+export async function buildAssistantLogExport() {
+  const log = await db.assistantLog.orderBy('at').toArray();
+  return {
+    app: 'entreno',
+    kind: 'pedidos-asistente',
+    exportedAt: new Date().toISOString(),
+    items: log.map(({ at, text, intent, channel, score, negated, asked, feedback }) => ({ at, text, intent, channel, score, negated, asked, feedback })),
+  };
+}
+
+export async function downloadAssistantLog(): Promise<void> {
+  const data = await buildAssistantLogExport();
+  downloadJson(data, `entreno-pedidos-${data.exportedAt.slice(0, 10)}.json`);
 }
 
 /** Descarga un .json con todos los datos y registra la fecha de la copia. */
 export async function downloadExport(): Promise<void> {
   const data = await buildExport();
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `entreno-copia-${data.exportedAt.slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  downloadJson(data, `entreno-copia-${data.exportedAt.slice(0, 10)}.json`);
   await db.meta.put({ key: 'lastExportAt', value: data.exportedAt });
 }
 
@@ -99,8 +124,14 @@ export function validateBackup(raw: unknown): BackupCheck | { ok: false; error: 
 export async function replaceAllData(data: BackupData, database = db): Promise<void> {
   const t: Tables = data.tables;
   const tables = [database.exercises, database.routines, database.sessions, database.days, database.meta, database.bodyMetrics];
-  await database.transaction('rw', tables, async () => {
+  // Las copias de antes no traen el registro del asistente: en ese caso, el de este celular queda como está.
+  const log = (t as Partial<Tables>).assistantLog;
+  await database.transaction('rw', [...tables, database.assistantLog], async () => {
     await Promise.all(tables.map((tb) => tb.clear()));
+    if (log) {
+      await database.assistantLog.clear();
+      await database.assistantLog.bulkPut(log);
+    }
     await database.exercises.bulkPut(t.exercises);
     await database.routines.bulkPut(t.routines);
     await database.sessions.bulkPut(t.sessions);

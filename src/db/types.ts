@@ -234,6 +234,14 @@ export interface AssistantLogEntry {
   decidedBy: 'reglas';
   entities?: Record<string, unknown>;
   feedback?: 'util' | 'no-util';
+  /** escrito = lo tipeaste; boton = tocaste una opción del asistente; sugerencia = llegó desde Hoy. */
+  channel?: 'escrito' | 'boton' | 'sugerencia';
+  /** Puntos de las reglas para la intención elegida (cuánto confiaba). */
+  score?: number;
+  /** El pedido negaba una acción («no anotes…»): no se hizo nada. */
+  negated?: boolean;
+  /** La respuesta fue una pregunta (con opciones). */
+  asked?: boolean;
 }
 
 export interface Prefs {
